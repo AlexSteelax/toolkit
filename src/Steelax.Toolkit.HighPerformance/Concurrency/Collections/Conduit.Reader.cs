@@ -17,20 +17,30 @@ public partial class Conduit<T>
     /// returning.
     /// </returns>
     /// <remarks>
-    /// Only the reader thread may call this method. Consuming from a full buffer frees a slot and
-    /// raises <see cref="OnWriteReady"/>; consuming the last item clears the read-readiness signal. On
-    /// an empty buffer of a closed stream the terminal state is latched so <see cref="IsCompleted"/>
-    /// becomes observable.
+    /// Only the reader thread may call this method. Consuming frees a slot and raises
+    /// <see cref="OnWriteReady"/> only when the writer declared it is waiting (a rejected write or a
+    /// parked <see cref="WaitToWriteAsync"/>). On an empty buffer of a closed stream the terminal state
+    /// is latched so <see cref="IsCompleted"/> becomes observable.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryRead([MaybeNullWhen(false)] out T value)
     {
-        var count = Volatile.Read(ref WriterSeq) - ReaderSeq;
-        
+        // The cached writer position never runs ahead of the real one (only this thread refreshes it
+        // from volatile reads, and WriterSeq only grows), so a cached count above zero proves there is
+        // data without touching the writer's cache line. Only at the empty boundary is the foreign
+        // position re-read for an exact decision.
+        var count = _unsafeWriterSeq - ReaderSeq;
+
+        if (count <= 0)
+        {
+            _unsafeWriterSeq = Volatile.Read(ref WriterSeq);
+            count = _unsafeWriterSeq - ReaderSeq;
+        }
+
         if (CompleteOrThrowClosedException(count == 0))
         {
             value = default!;
-            _ = Interlocked.CompareExchange(ref ReaderMiss, 1, 0);
+            Volatile.Write(ref ReaderMiss, ReaderMiss + 1);
             return false;
         }
 
@@ -43,45 +53,14 @@ public partial class Conduit<T>
         
         Volatile.Write(ref ReaderSeq, unchecked(ReaderSeq + 1));
 
-        // While a closed stream still has buffered items, the reader is the side making progress,
-        // so it must advance the liveness counter (the writer is done).
-        if (Volatile.Read(ref _closed))
-            Interlocked.Increment(ref _version);
-        
-        if (Interlocked.CompareExchange(ref WriterMiss, 0, 1) == 1 || count == Capacity)
-            WakeUpWriter();
-
-        return true;
-    }
-    
-    /// <summary>
-    /// Peeks the value at the head of the buffer without consuming it (reader side only).
-    /// </summary>
-    /// <param name="value">The value at the head of the buffer, if available.</param>
-    /// <returns>
-    /// <see langword="true"/> when a value is available; otherwise <see langword="false"/>. The terminal
-    /// behavior mirrors <see cref="TryRead"/>: on an empty buffer of a closed stream the completion
-    /// exception is rethrown and <see cref="IsCompleted"/> becomes observable.
-    /// </returns>
-    /// <remarks>
-    /// Only the reader thread may call this method. Unlike <see cref="TryRead"/>, it neither advances the
-    /// reader sequence nor clears the slot, so it never raises readiness events and may be called
-    /// repeatedly.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryPeek([MaybeNullWhen(false)] out T value)
-    {
-        var count = Volatile.Read(ref WriterSeq) - ReaderSeq;
-
-        if (CompleteOrThrowClosedException(count == 0))
+        // Wake the writer only if it may be waiting (it declared a miss or a wait since our last read).
+        var writerMiss = Volatile.Read(ref WriterMiss);
+        if (writerMiss != _lastWriterMiss)
         {
-            value = default!;
-            _ = Interlocked.CompareExchange(ref ReaderMiss, 1, 0);
-            return false;
+            _lastWriterMiss = writerMiss;
+            WakeUpWriter();
         }
 
-        var index = ReaderSeq & _mask;
-        value = _buffer[index];
         return true;
     }
     
@@ -138,7 +117,10 @@ public partial class Conduit<T>
         // The stream is over — no need to wait.
         if (IsCompleted)
             return ValueTask.FromResult(false);
-            
+
+        // Declare intent to park before re-checking: a write landing after this point must wake us.
+        Volatile.Write(ref ReaderMiss, ReaderMiss + 1);
+
         // Data already published — no need to wait.
         if (Volatile.Read(ref WriterSeq) != ReaderSeq)
             return ValueTask.FromResult(true);

@@ -8,20 +8,6 @@ namespace Steelax.Toolkit.HighPerformance.Concurrency.Collections;
 public partial class Conduit<T>
 {
     /// <summary>
-    /// Gets a value indicating whether the ring buffer is full — every slot is occupied.
-    /// </summary>
-    /// <remarks>
-    /// <see langword="true"/> only while all <see cref="Capacity"/> slots are filled; it does not
-    /// consider the stream's completion (a closed stream may still hold buffered items, so a non-full
-    /// buffer does not imply that a write succeeds). Intended as a cheap, side-effect-free, non-throwing
-    /// writer-side probe to skip an enqueue iteration when there is no room, e.g.
-    /// <c>if (!conduit.IsFull) conduit.TryWrite(item);</c> (a write after completion is still rejected by
-    /// <see cref="TryWrite"/> itself). Safe to read from either side.
-    /// </remarks>
-    [PublicAPI]
-    public bool IsFull => WriterSeq - Volatile.Read(ref ReaderSeq) == Capacity;
-
-    /// <summary>
     /// Attempts to enqueue an item (writer side only).
     /// </summary>
     /// <param name="item">The item to enqueue.</param>
@@ -31,8 +17,9 @@ public partial class Conduit<T>
     /// <remarks>
     /// Only the writer thread may call this method. A rejected write (full buffer) is not an error: the
     /// caller may observe the freed capacity via a readiness mechanism and retry. Writing to a closed
-    /// stream is an error and throws. A write into an empty buffer raises <see cref="OnReadReady"/>;
-    /// a write that fills the buffer clears the write-readiness signal.
+    /// stream is an error and throws. Waking is demand-driven: <see cref="OnReadReady"/> fires only when
+    /// the reader declared it is waiting (a missed read or a parked <see cref="WaitToReadAsync"/>), and
+    /// a rejected write arms the write-readiness so the reader wakes the writer when a slot is freed.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// Thrown when the stream has already been closed by <see cref="TryComplete"/>.
@@ -43,12 +30,22 @@ public partial class Conduit<T>
         if (_closed)
             ThrowClosedException();
 
-        var count = WriterSeq - Volatile.Read(ref ReaderSeq);
+        // The cached reader position never runs ahead of the real one (only this thread refreshes it
+        // from volatile reads, and ReaderSeq only grows), so a cached count below Capacity proves there
+        // is room without touching the reader's cache line. Only at the full boundary is the foreign
+        // position re-read for an exact decision.
+        var count = WriterSeq - _unsafeReaderSeq;
 
-        if (count == Capacity)
+        if (count >= Capacity)
         {
-            _ = Interlocked.CompareExchange(ref WriterMiss, 1, 0);
-            return false;
+            _unsafeReaderSeq = Volatile.Read(ref ReaderSeq);
+            count = WriterSeq - _unsafeReaderSeq;
+
+            if (count >= Capacity)
+            {
+                Volatile.Write(ref WriterMiss, WriterMiss + 1);
+                return false;
+            }
         }
 
         // Write the item into the ring slot and publish it (release) before signalling: the release
@@ -56,10 +53,14 @@ public partial class Conduit<T>
         var index = WriterSeq & _mask;
         _buffer[index] = item;
         Volatile.Write(ref WriterSeq, unchecked(WriterSeq + 1));
-        _version++;
 
-        if (Interlocked.CompareExchange(ref ReaderMiss, 0, 1) == 1 || count == 0)
+        // Wake the reader only if it may be parked (it declared a miss or a wait since our last write).
+        var readerMiss = Volatile.Read(ref ReaderMiss);
+        if (readerMiss != _lastReaderMiss)
+        {
+            _lastReaderMiss = readerMiss;
             WakeUpReader();
+        }
 
         return true;
     }
@@ -76,7 +77,7 @@ public partial class Conduit<T>
     /// <remarks>
     /// Only the writer thread may call this method. If the buffer is empty the terminal state is latched
     /// immediately; otherwise the reader first drains the buffered items and the terminal state is latched
-    /// by <see cref="TryRead"/>/<see cref="TryPeek"/>. Either way <see cref="OnReadReady"/> is raised so
+    /// by <see cref="TryRead"/>. Either way <see cref="OnReadReady"/> is raised so
     /// the reader re-checks the queue.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -88,8 +89,6 @@ public partial class Conduit<T>
         if (ex is not null)
             Volatile.Write(ref _error, ExceptionDispatchInfo.Capture(ex));
 
-        _version++;
-        
         Volatile.Write(ref _closed, true);
 
         if (WriterSeq - Volatile.Read(ref ReaderSeq) == 0)
@@ -133,6 +132,9 @@ public partial class Conduit<T>
         if (IsCompleted)
             return ValueTask.FromResult(false);
 
+        // Declare intent to park before re-checking: a read landing after this point must wake us.
+        Volatile.Write(ref WriterMiss, WriterMiss + 1);
+
         // Room is already available — no need to wait.
         if (WriterSeq - Volatile.Read(ref ReaderSeq) < Capacity)
             return ValueTask.FromResult(true);
@@ -141,6 +143,31 @@ public partial class Conduit<T>
         // (stream completed); a concurrently raised signal completes WaitAsync synchronously and the
         // loop re-checks the queue.
         return _writerSignal.WaitAsync();
+    }
+    
+    /// <summary>
+    /// Manually raises the reader's readiness signal — <see cref="OnReadReady"/> and the awaitable
+    /// signal backing <see cref="WaitToReadAsync"/> — waking a parked reader so it re-checks the queue.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Intended for external drivers: for example a timer thread flushing a partially filled batch, or
+    /// any party that must prompt the reader without enqueuing an item. Waking with no data is
+    /// harmless — the reader re-checks the queue and parks again. Safe to call from any thread.
+    /// </para>
+    /// <para>
+    /// A no-op once the stream is terminally completed (<see cref="IsCompleted"/>): a completed stream
+    /// no longer needs waking. Does not affect the writer side.
+    /// </para>
+    /// </remarks>
+    [PublicAPI]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void NotifyReaderReady()
+    {
+        if (Volatile.Read(ref _completed))
+            return;
+        
+        WakeUpReader();
     }
     
     [DoesNotReturn]

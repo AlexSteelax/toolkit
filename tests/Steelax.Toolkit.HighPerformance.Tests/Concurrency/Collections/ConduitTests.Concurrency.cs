@@ -47,7 +47,7 @@ public static partial class ConduitTests
                 watch.Stop();
                 // probe.Stop();
                 
-                output.WriteLine($"Conduit count={conduit.Count} full={conduit.IsFull} completed={conduit.IsCompleted}");
+                output.WriteLine($"Conduit count={conduit.Count} completed={conduit.IsCompleted}");
                 output.WriteLine($"Producer c={producerState.Count} | Consumer c={consumerState.Count}");
 
                 // probe.ToOutput(output);
@@ -92,56 +92,23 @@ public static partial class ConduitTests
             Assert.True(await consumer);
         }
 
-        [Fact(Timeout = 5000)]
-        public async Task ConcurrentTerminate_SpinningWriter_ThrowsOnWrite()
+        [Fact(Timeout = 1000)]
+        public async Task NotifyReaderReady_WakesParkedReader()
         {
-            const int capacity = 4;
-            var conduit = new Conduit<int>(capacity);
-            var ex = new InvalidOperationException("watchdog abort");
+            var conduit = new Conduit<int>(4, ConduitBehavior.AwaitableReader);
 
-            // Writer spins forever via Thread.Yield (no async wait): after TryTerminate, the next
-            // TryWrite throws the termination exception.
-            var writer = Task.Factory.StartNew(() =>
+            var consumer = Task.Run(async () =>
             {
-                for (var i = 0; ; i++)
-                {
-                    while (!conduit.TryWrite(i))
-                        Thread.Yield();
-                }
-            }, TaskCreationOptions.LongRunning);
+                var ready = await conduit.WaitToReadAsync();
+                return ready && !conduit.TryRead(out _);
+            }, TestContext.Current.CancellationToken);
 
-            await Task.Delay(250, TestContext.Current.CancellationToken);
-            Assert.True(conduit.TryTerminate(ex));
+            await Task.Delay(50, TestContext.Current.CancellationToken);
 
-            var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer);
-            Assert.Same(ex, thrown);
-        }
+            conduit.NotifyReaderReady();
 
-        [Fact(Timeout = 5000)]
-        public async Task ConcurrentTerminate_SpinningReader_ThrowsOnRead()
-        {
-            const int capacity = 4;
-            var conduit = new Conduit<int>(capacity);
-            var ex = new InvalidOperationException("watchdog abort");
-
-            // Reader spins forever via Thread.Yield (no async wait): after TryTerminate, the next
-            // TryRead throws the termination exception.
-            var reader = Task.Factory.StartNew(() =>
-            {
-                while (true)
-                {
-                    if (conduit.TryRead(out _))
-                        continue;
-
-                    Thread.Yield();
-                }
-            }, TaskCreationOptions.LongRunning);
-
-            await Task.Delay(250, TestContext.Current.CancellationToken);
-            Assert.True(conduit.TryTerminate(ex));
-
-            var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader);
-            Assert.Same(ex, thrown);
+            // The parked reader wakes with "ready" even though no item was written.
+            Assert.True(await consumer);
         }
 
         [Fact(Timeout = 10000)]

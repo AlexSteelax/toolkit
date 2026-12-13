@@ -21,17 +21,20 @@ public partial class Conduit<T>
     private ExceptionDispatchInfo? _error;
     private bool _completed;
 
-    // Writer's cache line: written by the writer on the hot path; read by the reader and the watchdog.
+    // Writer's cache line: written by the writer on the hot path; read by the reader.
     private CacheLinePad _padWriter;
     internal uint WriterSeq;
-    internal int WriterMiss;
-    private int _version;
+    private uint _unsafeReaderSeq; // writer's cache of the reader's position (refreshed at the full boundary)
+    private int _lastReaderMiss;   // writer-local: last-seen ReaderMiss counter value
+    internal int WriterMiss;       // miss counter, written only by the writer
 
     // Reader's cache line: written by the reader on the hot path; read by the writer. _closed is
     // written by the writer only at completion, so it causes no steady-state cache-line ping-pong.
     private CacheLinePad _padReader;
     internal uint ReaderSeq;
-    internal int ReaderMiss;
+    private uint _unsafeWriterSeq; // reader's cache of the writer's position (refreshed at the empty boundary)
+    private int _lastWriterMiss;   // reader-local: last-seen WriterMiss counter value
+    internal int ReaderMiss;       // miss counter, written only by the reader
     private bool _closed;
     
     /// <summary>

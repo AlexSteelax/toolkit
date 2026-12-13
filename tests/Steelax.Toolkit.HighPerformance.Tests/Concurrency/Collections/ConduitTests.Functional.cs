@@ -32,43 +32,6 @@ public static partial class ConduitTests
         }
 
         [Fact]
-        public void IsFull_TracksBufferOccupancy()
-        {
-            var conduit = new Conduit<int>(2);
-
-            Assert.False(conduit.IsFull);
-
-            Assert.True(conduit.TryWrite(1));
-            Assert.False(conduit.IsFull);
-
-            Assert.True(conduit.TryWrite(2));
-            Assert.True(conduit.IsFull);
-
-            Assert.True(conduit.TryRead(out _));
-            Assert.False(conduit.IsFull);
-        }
-
-        [Fact]
-        public void IsFull_IgnoresStreamCompletion()
-        {
-            // A closed stream that still holds buffered items is reported non-full (IsFull is purely
-            // about occupancy, not write-availability); completion of an empty buffer leaves it non-full.
-            var conduits = new Conduit<int>[2];
-            conduits[0] = new Conduit<int>(2);
-            conduits[1] = new Conduit<int>(2);
-
-            Assert.True(conduits[0].TryWrite(1));
-            Assert.True(conduits[0].TryWrite(2));
-            Assert.True(conduits[1].TryWrite(1));   // [1] holds a single buffered item
-
-            conduits[0].TryComplete();
-            conduits[1].TryComplete();
-
-            Assert.True(conduits[0].IsFull);        // both slots still full even though completed
-            Assert.False(conduits[1].IsFull);       // only one buffered item
-        }
-
-        [Fact]
         public void EmptyRead_ReturnsFalse_WithoutCompletion()
         {
             var conduit = new Conduit<int>(4);
@@ -191,145 +154,69 @@ public static partial class ConduitTests
         }
 
         [Fact]
-        public void OnReadReady_RaisedOnEmptyToNonEmptyTransition_Only()
+        public void OnReadReady_RaisedOnlyWhenReaderIsWaiting()
         {
             var readCount = 0;
             var conduit = new Conduit<int>(4);
             conduit.OnReadReady += () => readCount++;
 
+            // A reader that never declared a wait (missed read or parked WaitToReadAsync) gets no
+            // notification — waking is demand-driven.
             Assert.True(conduit.TryWrite(1));
-            Assert.True(conduit.TryWrite(2));     // buffer not empty before write → no event
+            Assert.True(conduit.TryWrite(2));
+            Assert.Equal(0, readCount);
+
+            // Drain, then miss on the empty buffer → this arms the readiness.
+            Assert.True(conduit.TryRead(out _));
+            Assert.True(conduit.TryRead(out _));
+            Assert.False(conduit.TryRead(out _));
+
+            // The waiting reader is notified on the next write.
+            Assert.True(conduit.TryWrite(3));
             Assert.Equal(1, readCount);
 
-            Assert.True(conduit.TryRead(out _));
-            Assert.True(conduit.TryRead(out _));  // buffer drained
-
-            Assert.True(conduit.TryWrite(3));     // empty → non-empty again → event
-            Assert.Equal(2, readCount);
+            // No new miss → no further notification.
+            Assert.True(conduit.TryWrite(4));
+            Assert.Equal(1, readCount);
         }
 
         [Fact]
-        public void TryPeek_DoesNotConsume()
+        public void NotifyReaderReady_RaisesOnReadReady()
         {
+            var readReady = false;
             var conduit = new Conduit<int>(4);
-            Assert.True(conduit.TryWrite(1));
-            Assert.True(conduit.TryWrite(2));
+            conduit.OnReadReady += () => readReady = true;
 
-            Assert.True(conduit.TryPeek(out var head));
-            Assert.Equal(1, head);
-            Assert.Equal(2, conduit.Count);   // head not consumed
-
-            Assert.True(conduit.TryRead(out var value));
-            Assert.Equal(1, value);
+            conduit.NotifyReaderReady();
+            Assert.True(readReady);
         }
 
         [Fact]
-        public void TryPeek_Repeated_ReturnsSameHead()
+        public void NotifyReaderReady_AfterCompletion_IsNoOp()
         {
-            var conduit = new Conduit<int>(4);
-            Assert.True(conduit.TryWrite(42));
-
-            Assert.True(conduit.TryPeek(out var first));
-            Assert.True(conduit.TryPeek(out var second));
-            Assert.Equal(42, first);
-            Assert.Equal(42, second);
-            Assert.Equal(1, conduit.Count);
-        }
-
-        [Fact]
-        public void TryPeek_EmptyBuffer_ReturnsFalse_WithoutCompletion()
-        {
+            var readReady = 0;
             var conduit = new Conduit<int>(4);
 
-            Assert.False(conduit.TryPeek(out _));
-            Assert.False(conduit.IsCompleted);
-            Assert.Equal(0, conduit.Count);
-        }
-
-        [Fact]
-        public void TryPeek_AfterCompleteWithBufferedData_ReturnsHead()
-        {
-            var conduit = new Conduit<int>(4);
-            Assert.True(conduit.TryWrite(7));
             conduit.TryComplete();
+            conduit.OnReadReady += () => readReady++;
 
-            // Completion does not destroy buffered data — the head is still peekable.
-            Assert.True(conduit.TryPeek(out var head));
-            Assert.Equal(7, head);
+            conduit.NotifyReaderReady();
+
+            Assert.Equal(0, readReady);
         }
 
         [Fact]
-        public void TryPeek_CompleteEmptyQueue_IsCompleted()
-        {
-            var conduit = new Conduit<int>(4);
-            Assert.True(conduit.TryComplete());
-
-            Assert.False(conduit.TryPeek(out _));
-            Assert.True(conduit.IsCompleted);
-        }
-
-        [Fact]
-        public void TryPeek_FaultedEmptyQueue_RethrowsOnPeek()
-        {
-            var conduit = new Conduit<int>(4);
-            var ex = new InvalidOperationException("boom");
-            Assert.True(conduit.TryComplete(ex));
-
-            var thrown = Assert.Throws<InvalidOperationException>(() => conduit.TryPeek(out _));
-            Assert.Same(ex, thrown);
-        }
-
-        [Fact]
-        public void TryTerminate_CompletesImmediatelyWithError()
-        {
-            var conduit = new Conduit<int>(4);
-            var ex = new InvalidOperationException("abort");
-
-            // Hard abort: even with buffered data, the reader sees the exception immediately.
-            Assert.True(conduit.TryWrite(1));
-            Assert.True(conduit.TryWrite(2));
-            Assert.True(conduit.TryTerminate(ex));
-            Assert.True(conduit.IsCompleted);
-
-            var thrown = Assert.Throws<InvalidOperationException>(() => conduit.TryRead(out _));
-            Assert.Same(ex, thrown);
-        }
-
-        [Fact]
-        public void TryTerminate_AfterComplete_IsRejected()
-        {
-            var conduit = new Conduit<int>(4);
-            var ex = new InvalidOperationException("abort");
-
-            // Once terminally completed, a further terminate is a no-op returning false.
-            Assert.True(conduit.TryTerminate(ex));
-            Assert.False(conduit.TryTerminate(ex));
-            Assert.True(conduit.IsCompleted);
-        }
-
-        [Fact]
-        public void TryTerminate_EmptyBuffer_CompletesAndThrowsOnRead()
-        {
-            var conduit = new Conduit<int>(4);
-            var ex = new InvalidOperationException("abort");
-
-            Assert.True(conduit.TryTerminate(ex));
-            Assert.True(conduit.IsCompleted);
-
-            var thrown = Assert.Throws<InvalidOperationException>(() => conduit.TryRead(out _));
-            Assert.Same(ex, thrown);
-        }
-
-        [Fact]
-        public void OnWriteReady_RaisedWhenFullSlotFreed()
+        public void OnWriteReady_RaisedOnlyWhenWriterIsWaiting()
         {
             var writeCount = 0;
             var conduit = new Conduit<int>(1);
             conduit.OnWriteReady += () => writeCount++;
 
             Assert.True(conduit.TryWrite(1));   // fills the buffer
-            Assert.Equal(0, writeCount);        // not full→free yet
+            Assert.Equal(0, writeCount);
 
+            // A rejected write arms the readiness: the next read notifies the waiting writer.
+            Assert.False(conduit.TryWrite(2));
             Assert.True(conduit.TryRead(out _)); // frees the only slot → Writable
             Assert.Equal(1, writeCount);
         }

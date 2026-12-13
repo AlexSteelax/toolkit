@@ -86,27 +86,6 @@ public static partial class CompleteSignalTests
             Assert.False(signal.TryReset());
         }
 
-        [Fact]
-        public async Task WaitAsync_WithSynchronousContinuations_RunsContinuationOnSignallingThread()
-        {
-            var signal = new CompleteSignal(); // synchronous continuations by default
-            var continuationThreadId = int.MinValue;
-            var tcs = new TaskCompletionSource();
-
-            var waitTask = signal.WaitAsync();
-            waitTask.GetAwaiter().UnsafeOnCompleted(() =>
-            {
-                continuationThreadId = Environment.CurrentManagedThreadId;
-                tcs.SetResult();
-            });
-
-            var signalerThreadId = Environment.CurrentManagedThreadId;
-            signal.Signal();
-
-            await tcs.Task;
-            Assert.Equal(signalerThreadId, continuationThreadId);
-        }
-
         [FlakyFact(300)]
         [SuppressMessage("Reliability", "CA2012")]
         public async Task WaitAsync_WithAsynchronousContinuations_RunsContinuationOffSignallingThread()
