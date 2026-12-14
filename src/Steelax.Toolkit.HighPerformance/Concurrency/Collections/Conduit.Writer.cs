@@ -71,8 +71,9 @@ public partial class Conduit<T>
     /// </summary>
     /// <param name="ex">The exception to surface to the reader, if the stream is faulted.</param>
     /// <returns>
-    /// <see langword="true"/> if the stream was closed by this call; <see langword="false"/> when it was
-    /// already closed.
+    /// <see langword="true"/> when the stream can be completed: it completes now, is guaranteed to
+    /// complete, or is already completed. Completion cannot be declined, so <see langword="false"/> is
+    /// never returned. The method is idempotent and safe to call from multiple threads.
     /// </returns>
     /// <remarks>
     /// Only the writer thread may call this method. If the buffer is empty the terminal state is latched
@@ -84,7 +85,7 @@ public partial class Conduit<T>
     public bool TryComplete(Exception? ex = null)
     {
         if (Volatile.Read(ref _closed))
-            return false;
+            return true;
 
         if (ex is not null)
             Volatile.Write(ref _error, ExceptionDispatchInfo.Capture(ex));

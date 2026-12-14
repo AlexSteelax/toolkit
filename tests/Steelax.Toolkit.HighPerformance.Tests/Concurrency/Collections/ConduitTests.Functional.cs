@@ -84,12 +84,12 @@ public static partial class ConduitTests
         }
 
         [Fact]
-        public void Complete_Twice_SecondReturnsFalse()
+        public void Complete_Twice_IsIdempotent()
         {
             var conduit = new Conduit<int>(4);
 
             Assert.True(conduit.TryComplete());
-            Assert.False(conduit.TryComplete());
+            Assert.True(conduit.TryComplete());
         }
 
         [Fact]
