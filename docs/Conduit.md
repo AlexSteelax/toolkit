@@ -102,7 +102,7 @@ await r;                                 // completes after drain / end-of-strea
 | `TryWrite(T item)` | `bool` | Non-blocking write; `false` when the buffer is full. Writing to a closed stream throws. |
 | `WaitToWriteAsync()` | `ValueTask<bool>` | Awaits freed capacity; resolves `false` at end-of-stream. **Bare conduit** (no `AwaitableWriter`): returns `!IsCompleted` immediately (liveness probe). |
 
-`OnWriteReady` (`event Action?`) fires on the reader side when a slot is freed while the writer is waiting — i.e. it declared a miss (a `TryWrite` that returned `false`) or is parked in `WaitToWriteAsync` — so the writer can retry a rejected write.
+`OnWriteReady` (`event Action?`) fires on the reader side when a slot is freed while the writer is waiting — i.e. it declared a miss (a `TryWrite` that returned `false`) or is parked in `WaitToWriteAsync` — so the writer can retry a rejected write. It also fires at stream completion, delivering terminal readiness (like `OnReadReady` does for the reader).
 
 ### Terminal
 

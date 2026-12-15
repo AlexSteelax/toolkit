@@ -79,7 +79,8 @@ public partial class Conduit<T>
     /// Only the writer thread may call this method. If the buffer is empty the terminal state is latched
     /// immediately; otherwise the reader first drains the buffered items and the terminal state is latched
     /// by <see cref="TryRead"/>. Either way <see cref="OnReadReady"/> is raised so
-    /// the reader re-checks the queue.
+    /// the reader re-checks the queue, and <see cref="OnWriteReady"/> is raised so a waiting writer
+    /// observes the end of the stream.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryComplete(Exception? ex = null)
@@ -100,6 +101,7 @@ public partial class Conduit<T>
 
         _writerSignal?.Complete();
         WakeUpReader();
+        WakeUpWriter();
 
         return true;
     }

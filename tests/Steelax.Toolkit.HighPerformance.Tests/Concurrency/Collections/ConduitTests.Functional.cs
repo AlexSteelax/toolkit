@@ -241,6 +241,21 @@ public static partial class ConduitTests
         }
 
         [Fact]
+        public void OnWriteReady_RaisedOnComplete()
+        {
+            var writeCount = 0;
+            var conduit = new Conduit<int>(1);
+            conduit.OnWriteReady += () => writeCount++;
+
+            Assert.True(conduit.TryWrite(1));
+            conduit.TryComplete();
+
+            // Completion delivers terminal readiness to the writer side, mirroring OnReadReady —
+            // a waiting writer observes the end of the stream and stops retrying.
+            Assert.Equal(1, writeCount);
+        }
+
+        [Fact]
         public void OnWriteReady_NotRaisedWhenNotFull()
         {
             var writeCount = 0;
