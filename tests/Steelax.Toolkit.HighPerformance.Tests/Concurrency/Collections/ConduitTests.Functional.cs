@@ -84,6 +84,25 @@ public static partial class ConduitTests
         }
 
         [Fact]
+        public void Complete_WithBufferedData_IsCompletedFlipsWhenTailConsumed()
+        {
+            var conduit = new Conduit<int>(4);
+            Assert.True(conduit.TryWrite(1));
+            conduit.TryComplete();
+
+            // Not completed while the tail is still buffered.
+            Assert.False(conduit.IsCompleted);
+
+            // Draining the last item latches completion immediately — no extra read attempt required.
+            Assert.True(conduit.TryRead(out var value));
+            Assert.Equal(1, value);
+            Assert.True(conduit.IsCompleted);
+
+            Assert.False(conduit.TryRead(out _));
+            Assert.True(conduit.IsCompleted);
+        }
+
+        [Fact]
         public void Complete_Twice_IsIdempotent()
         {
             var conduit = new Conduit<int>(4);

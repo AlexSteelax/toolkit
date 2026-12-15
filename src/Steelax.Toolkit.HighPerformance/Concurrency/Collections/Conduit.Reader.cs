@@ -37,8 +37,22 @@ public partial class Conduit<T>
             count = _unsafeWriterSeq - ReaderSeq;
         }
 
-        if (CompleteOrThrowClosedException(count == 0))
+        // Empty buffer: a closed stream latches the terminal state (so IsCompleted becomes observable)
+        // and surfaces the fault, if any; an open stream is simply a miss.
+        if (count == 0)
         {
+            var completed = Volatile.Read(ref _completed);
+
+            if (!completed && Volatile.Read(ref _closed))
+            {
+                Volatile.Write(ref _completed, true);
+                completed = true;
+                _readerSignal?.Complete();
+            }
+
+            if (completed && Volatile.Read(ref _error) is { } error)
+                error.Throw();
+
             value = default!;
             Volatile.Write(ref ReaderMiss, ReaderMiss + 1);
             return false;
@@ -53,8 +67,19 @@ public partial class Conduit<T>
         
         Volatile.Write(ref ReaderSeq, unchecked(ReaderSeq + 1));
 
+        // Consuming the tail of a closed stream latches completion immediately, so IsCompleted flips
+        // at the moment the last item is drained — no further read attempt is required. Safe because
+        // the writer thread never publishes after completion (SPSC): once _closed is observable, all
+        // writes are already visible and WriterSeq is final.
+        if (count == 1 && Volatile.Read(ref _closed) && Volatile.Read(ref WriterSeq) == ReaderSeq)
+        {
+            Volatile.Write(ref _completed, true);
+            _readerSignal?.Complete();
+        }
+
         // Wake the writer only if it may be waiting (it declared a miss or a wait since our last read).
         var writerMiss = Volatile.Read(ref WriterMiss);
+        
         if (writerMiss != _lastWriterMiss)
         {
             _lastWriterMiss = writerMiss;
@@ -62,30 +87,6 @@ public partial class Conduit<T>
         }
 
         return true;
-    }
-    
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool CompleteOrThrowClosedException(bool maybeCompleted)
-    {
-        var completed = Volatile.Read(ref _completed);
-
-        if (!completed && Volatile.Read(ref _closed) && maybeCompleted)
-        {
-            Volatile.Write(ref _completed, true);
-            completed = true;
-        }
-
-        if (completed)
-        {
-            _readerSignal?.Complete();
-            
-            if (Volatile.Read(ref _error) is { } error)
-                error.Throw();
-
-            return true;
-        }
-
-        return maybeCompleted;
     }
     
     /// <summary>
