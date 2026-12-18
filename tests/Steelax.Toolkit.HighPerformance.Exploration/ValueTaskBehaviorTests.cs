@@ -99,26 +99,27 @@ public class ValueTaskBehaviorTests
     {
         const int value = 42;
         var vt = new ValueTask<int>(Task.FromResult(value));
-        
-        var continuationExecuted = false;
-        
+
+        var continuationThreadId = int.MinValue;
+        var callerThreadId = Environment.CurrentManagedThreadId;
+
         var awaiter = vt.GetAwaiter();
         awaiter.UnsafeOnCompleted(() =>
         {
-            // ReSharper disable once AccessToModifiedClosure
-            Volatile.Write(ref continuationExecuted, true);
+            Volatile.Write(ref continuationThreadId, Environment.CurrentManagedThreadId);
         });
-        
-        // Task-бэкенд: даже если задача УЖЕ завершена, UnsafeOnCompleted НЕ выполняет
-        // континуацию инлайново — TaskAwaiter всегда ставит её в очередь (асинхронно).
-        Assert.False(Volatile.Read(ref continuationExecuted));
 
+        // Task backend: even when the task is already completed, UnsafeOnCompleted does not run the
+        // continuation inline — TaskAwaiter always queues it (asynchronously). The continuation may
+        // complete before the next instruction on another core, so wait for it and assert it ran on
+        // a different thread instead of asserting it is still pending.
         Assert.True(vt.IsCompleted);
         Assert.Equal(value, vt.Result);
 
         Assert.True(
-            SpinWait.SpinUntil(() => Volatile.Read(ref continuationExecuted), TimeSpan.FromSeconds(2)),
+            SpinWait.SpinUntil(() => Volatile.Read(ref continuationThreadId) != int.MinValue, TimeSpan.FromSeconds(2)),
             "Continuation never executed");
+        Assert.NotEqual(callerThreadId, Volatile.Read(ref continuationThreadId));
     }
 
     [Fact]
@@ -127,52 +128,51 @@ public class ValueTaskBehaviorTests
     {
         var ex = new Exception("Test");
         var vt = new ValueTask<int>(Task.FromException<int>(ex));
-        
-        var continuationExecuted = false;
-        
+
+        var continuationThreadId = int.MinValue;
+        var callerThreadId = Environment.CurrentManagedThreadId;
+
         var awaiter = vt.GetAwaiter();
         awaiter.UnsafeOnCompleted(() =>
         {
-            // ReSharper disable once AccessToModifiedClosure
-            Volatile.Write(ref continuationExecuted, true);
+            Volatile.Write(ref continuationThreadId, Environment.CurrentManagedThreadId);
         });
-        
-        Assert.False(Volatile.Read(ref continuationExecuted));
 
+        // Task backend: the continuation is queued asynchronously even for an already-faulted task;
+        // it is only guaranteed not to run inline on the calling thread (see the sibling test).
         Assert.True(vt.IsCompleted);
         Assert.True(vt.IsFaulted);
         Assert.Equal(ex, vt.AsTask().Exception?.InnerException);
 
         Assert.True(
-            SpinWait.SpinUntil(() => Volatile.Read(ref continuationExecuted), TimeSpan.FromSeconds(2)),
+            SpinWait.SpinUntil(() => Volatile.Read(ref continuationThreadId) != int.MinValue, TimeSpan.FromSeconds(2)),
             "Continuation never executed");
+        Assert.NotEqual(callerThreadId, Volatile.Read(ref continuationThreadId));
     }
 
     [Fact]
     [SuppressMessage("Usage", "xUnit1031:Do not use blocking task operations in test method")]
     public void Default_OnCompleted_AlreadyCompleted()
     {
-        // default ValueTask: нет ни Task, ни IValueTaskSource — IsCompleted == true,
-        // поэтому "прятать" континуацию некуда.
+        // default ValueTask: no Task and no IValueTaskSource — IsCompleted == true,
+        // so there is nowhere to "hide" the continuation.
         ValueTask<int> vt = default;
-        
-        var continuationExecuted = false;
-        
+
+        var continuationThreadId = int.MinValue;
+        var callerThreadId = Environment.CurrentManagedThreadId;
+
         var awaiter = vt.GetAwaiter();
         awaiter.UnsafeOnCompleted(() =>
         {
-            // ReSharper disable once AccessToModifiedClosure
-            Volatile.Write(ref continuationExecuted, true);
+            Volatile.Write(ref continuationThreadId, Environment.CurrentManagedThreadId);
         });
-        
-        // НЕ инлайново, вопреки ожиданию: даже у default ValueTask континуация
-        // ставится в очередь, а не вызывается прямо в UnsafeOnCompleted.
-        Assert.False(Volatile.Read(ref continuationExecuted));
 
-        // Ждём, выполнится ли континуация асинхронно.
+        // Not inline, contrary to the naive expectation: even for a default ValueTask the
+        // continuation is queued rather than invoked directly in UnsafeOnCompleted.
         Assert.True(
-            SpinWait.SpinUntil(() => Volatile.Read(ref continuationExecuted), TimeSpan.FromSeconds(2)),
+            SpinWait.SpinUntil(() => Volatile.Read(ref continuationThreadId) != int.MinValue, TimeSpan.FromSeconds(2)),
             "Continuation never executed for default ValueTask");
+        Assert.NotEqual(callerThreadId, Volatile.Read(ref continuationThreadId));
     }
 
     [Fact]
