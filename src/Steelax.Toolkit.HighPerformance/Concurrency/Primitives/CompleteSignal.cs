@@ -208,7 +208,7 @@ public class CompleteSignal(bool allowSynchronousContinuations = true) : IValueT
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public virtual void Signal()
     {
-        var state = Volatile.Read(ref _handshake);  // ← один раз
+        var state = Volatile.Read(ref _handshake);  // read once
     
         // Completed (terminal): further readiness is meaningless.
         if ((state & Completed) != 0)

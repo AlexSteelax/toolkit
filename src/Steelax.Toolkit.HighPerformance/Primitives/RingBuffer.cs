@@ -65,8 +65,8 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
         {
             var doubleCapacity = (uint)Capacity << 1;
             var diff = _tail - _head;
-            // При _tail < _head беззнаковое вычитание даёт большое число (> doubleCapacity),
-            // добавление doubleCapacity в unchecked возвращает точное количество элементов.
+            // When _tail < _head the unsigned subtraction yields a large value (> doubleCapacity);
+            // adding doubleCapacity in an unchecked context restores the exact element count.
             return (int)(_tail >= _head ? diff : unchecked(diff + doubleCapacity));
         }
     }
