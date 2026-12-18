@@ -221,5 +221,78 @@ public static partial class MemoryOwnerPoolTests
             using var next = pool.Allocate(16);
             Assert.All(next.Span.ToArray(), value => Assert.Null(value));
         }
+
+        [Fact]
+        public void DangerousSlice_AdjustsViewInPlace()
+        {
+            var pool = new MemoryOwnerPool<int>();
+            using var owner = pool.Allocate(10);
+            for (var i = 0; i < 10; i++)
+            {
+                owner.Span[i] = i;
+            }
+
+            owner.DangerousSlice(2, 4);
+
+            Assert.Equal(4, owner.Length);
+            Assert.Equal(new[] { 2, 3, 4, 5 }, owner.Span.ToArray());
+            Assert.Equal(2, owner[0]);
+
+            // Вложенный срез: смещение накапливается
+            owner.DangerousSlice(1, 2);
+            Assert.Equal(new[] { 3, 4 }, owner.Span.ToArray());
+        }
+
+        [Fact]
+        public void DangerousSlice_KeepsOwnerRentedAndDisposable()
+        {
+            var pool = new MemoryOwnerPool<int>();
+            var owner = pool.Allocate(10);
+            owner.Span.Fill(5);
+
+            owner.DangerousSlice(0, 5);
+
+            Assert.Equal(5, owner.Length);
+            Assert.Equal(5, owner[0]);
+
+            owner.Dispose();
+            owner.Dispose();
+        }
+
+        [Fact]
+        public void DangerousSlice_InvalidBounds_Throw()
+        {
+            var pool = new MemoryOwnerPool<int>();
+            using var owner = pool.Allocate(10);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => owner.DangerousSlice(11, 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => owner.DangerousSlice(0, 11));
+        }
+
+        [Fact]
+        public void DangerousSlice_ThrowsAfterDispose()
+        {
+            var pool = new MemoryOwnerPool<int>();
+            var owner = pool.Allocate(8);
+
+            owner.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => owner.DangerousSlice(0, 4));
+        }
+
+        [Fact]
+        public void DangerousSlice_InvalidatesInFlightEnumerator()
+        {
+            var pool = new MemoryOwnerPool<int>();
+            using var owner = pool.Allocate(8);
+            owner.Span.Fill(1);
+
+            var enumerator = owner.GetEnumerator();
+            Assert.True(enumerator.MoveNext());
+
+            owner.DangerousSlice(0, 4);
+
+            Assert.Throws<ObjectDisposedException>(() => enumerator.MoveNext());
+        }
     }
 }

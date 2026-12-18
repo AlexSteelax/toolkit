@@ -129,6 +129,30 @@ public sealed partial class MemoryOwnerPool<T>
         }
 
         /// <summary>
+        /// Slices the view in place without re-wrapping or recycling the owner: the same instance stays
+        /// rented and only its <c>start</c>/<c>length</c> are adjusted. Bounds are relative to the current
+        /// <see cref="Length"/>.
+        /// <para>
+        /// <b>Unsafe:</b> must be called only while the owner has not been handed out — no shared
+        /// <see cref="Span"/>/<see cref="Memory"/>, no active enumerators and no concurrent use. The
+        /// caller remains the sole owner; in-flight enumerators are invalidated.
+        /// </para>
+        /// </summary>
+        public void DangerousSlice(int start, int length)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)start, (uint)_length);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)length, (uint)(_length - start));
+
+            if (Volatile.Read(ref _array) is null) ThrowObjectDisposedException();
+
+            // Invalidate any in-flight enumerator of this owner
+            Interlocked.Increment(ref Version);
+
+            _start += start;
+            _length = length;
+        }
+
+        /// <summary>
         /// Returns the backing array to its pool and recycles the wrapper. Idempotent: a second
         /// <see cref="Dispose"/> of the same owner is a no-op, and the returned array is never handed
         /// back to the pool twice. When <typeparamref name="T"/> contains references, the array is
