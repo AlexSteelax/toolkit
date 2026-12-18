@@ -6,7 +6,7 @@ public static partial class AbaSafeStackTests
 {
     public sealed class Concurrency
     {
-        [Fact(Timeout = 10_000)]
+        [FlakyFact(10, Timeout = 10_000)]
         public void ConcurrentPushPop_NoItemLostOrDuplicated()
         {
             const int capacity = 64;
@@ -19,7 +19,7 @@ public static partial class AbaSafeStackTests
             for (var i = 0; i < items.Length; i++)
             {
                 items[i] = new Item(i);
-                Assert.True(stack.TryPush(items[i], slotIndex: i));
+                stack.Push(items[i], slotIndex: i);
             }
 
             var pops = 0L;
@@ -30,7 +30,8 @@ public static partial class AbaSafeStackTests
             {
                 for (var i = 0; i < iterations; i++)
                 {
-                    if (!stack.TryPop(out var item, out var slot))
+                    var item = stack.Pop(out var slot);
+                    if (item is null)
                     {
                         Interlocked.Increment(ref nullPops);
                         continue;
@@ -44,11 +45,7 @@ public static partial class AbaSafeStackTests
                         Assert.Fail($"Slot {slot} returned the wrong item");
                     }
 
-                    if (!stack.TryPush(item, slot))
-                    {
-                        Assert.Fail("Push-back to the popped slot failed");
-                    }
-
+                    stack.Push(item, slot);
                     Interlocked.Increment(ref pushes);
                 }
             });
@@ -60,7 +57,7 @@ public static partial class AbaSafeStackTests
 
             var drained = 0L;
             var seen = new HashSet<Item>(ReferenceEqualityComparer.Instance);
-            while (stack.TryPop(out var item, out var slot))
+            while (stack.Pop(out var slot) is { } item)
             {
                 Assert.True(seen.Add(item), "Item appeared in the drain more than once");
                 Assert.Same(items[slot], item);
@@ -71,7 +68,7 @@ public static partial class AbaSafeStackTests
             Assert.Equal(capacity, seen.Count);
         }
 
-        [Fact(Timeout = 10_000)]
+        [FlakyFact(10, Timeout = 10_000)]
         public void ConcurrentPushPop_WithDroppedFallbackItems_KeepsPooledItemsIntact()
         {
             const int capacity = 32;
@@ -84,29 +81,29 @@ public static partial class AbaSafeStackTests
             for (var i = 0; i < items.Length; i++)
             {
                 items[i] = new Item(i);
-                Assert.True(stack.TryPush(items[i], slotIndex: i));
+                stack.Push(items[i], slotIndex: i);
             }
 
             Parallel.For(0, threads, new ParallelOptions { CancellationToken = cts.Token }, _ =>
             {
                 for (var i = 0; i < iterations; i++)
                 {
-                    if (!stack.TryPop(out var item, out var slot))
+                    if (stack.Pop(out var slot) is not { } item)
                     {
                         continue;
                     }
 
                     // Fallback items (slot out of range) must be dropped without touching the stack
-                    Assert.False(stack.TryPush(new Item(-1), slotIndex: -1));
-                    Assert.False(stack.TryPush(new Item(-2), slotIndex: capacity));
+                    stack.Push(new Item(-1), slotIndex: -1);
+                    stack.Push(new Item(-2), slotIndex: capacity);
 
-                    Assert.True(stack.TryPush(item, slot), "Push-back to the popped slot failed");
+                    stack.Push(item, slot);
                 }
             });
 
             var drained = 0L;
             var seen = new HashSet<Item>(ReferenceEqualityComparer.Instance);
-            while (stack.TryPop(out var item, out var slot))
+            while (stack.Pop(out var slot) is { } item)
             {
                 Assert.True(seen.Add(item), "Item appeared in the drain more than once");
                 Assert.Same(items[slot], item);

@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -13,8 +12,11 @@ namespace Steelax.Toolkit.HighPerformance.Concurrency.Collections;
 /// is rejected because the tag changed.
 /// </para>
 /// <para>
-/// An item must be pushed to exactly the slot it was popped from (see the <c>TryPop</c> method);
-/// pushing with an out-of-range slot index returns <c>false</c> and drops the item to the GC.
+/// <see cref="Pop"/> is the single way to acquire a slot: it returns the item previously pushed into it
+/// (a recycled item), or <c>null</c> with a fresh slot index when the slot has never been used yet, or
+/// <c>null</c> with <c>-1</c> when the budget is exhausted. An item must be pushed back to exactly the
+/// slot it was acquired from (see <see cref="Push"/>); pushing to an out-of-range slot silently drops
+/// the item to the GC.
 /// </para>
 /// </summary>
 /// <typeparam name="T">The pooled item type (reference type).</typeparam>
@@ -25,7 +27,8 @@ public sealed class AbaSafeStack<T> where T : class
 
     private readonly T?[] _items;
     private readonly int[] _next;
-    private ulong _head; // [63..32]: ABA tag | [31..0]: top slot index
+    private ulong _head;     // [63..32]: ABA tag | [31..0]: top slot index
+    private int _allocated;  // number of slots handed out so far (fresh-slot counter)
 
     /// <summary>
     /// Creates a stack with the given number of fixed slots.
@@ -45,25 +48,21 @@ public sealed class AbaSafeStack<T> where T : class
     public int Capacity => _items.Length;
 
     /// <summary>
-    /// Attempts to pop the top item. On success returns <c>true</c>, the item and its slot index
-    /// (to be passed back to <see cref="TryPush"/>); on failure (empty stack) returns <c>false</c>,
-    /// <paramref name="item"/> is <c>null</c> and <paramref name="slotIndex"/> is <c>-1</c>.
+    /// Acquires a slot and returns the item stored in it, if any.
+    /// <list type="bullet">
+    /// <item>non-null item + slot: a recycled item previously pushed via <see cref="Push"/>;</item>
+    /// <item>null item + valid slot: a fresh slot never used before — create the item and bind it to the slot;</item>
+    /// <item>null item + slot <c>-1</c>: the fixed budget is exhausted — no slot available.</item>
+    /// </list>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryPop([MaybeNullWhen(false)] out T item, out int slotIndex)
+    public T? Pop(out int slotIndex)
     {
         var head = Volatile.Read(ref _head);
 
-        while (true)
+        while ((uint)head != EmptyIndex)
         {
             var index = (uint)head;
-            if (index == EmptyIndex)
-            {
-                item = null;
-                slotIndex = -1;
-                return false;
-            }
-
             var tag = (uint)(head >> 32);
             var nextIndex = _next[index];
             var nextIndexUnsigned = nextIndex < 0 ? EmptyIndex : (uint)nextIndex;
@@ -76,33 +75,49 @@ public sealed class AbaSafeStack<T> where T : class
             {
                 // The slot is exclusive after the CAS; read it and clear it. The volatile ops pair with
                 // the release ordering of the next push's CAS when the slot is re-linked.
-                item = Volatile.Read(ref _items[index]);
+                var item = Volatile.Read(ref _items[index]);
                 if (item is null)
                 {
-                    throw new InvalidOperationException($"AbaSafeStack.TryPop: slot {index} is empty");
+                    throw new InvalidOperationException($"AbaSafeStack.Pop: slot {index} is empty");
                 }
                 Volatile.Write(ref _items[index], null); // Release the reference
                 slotIndex = (int)index;
-                return true;
+                return item;
             }
 
             head = prevHead;
         }
+
+        // The chain is empty: hand out a fresh slot up to the budget, or report exhaustion.
+        // Fresh ids are strictly greater than every previously handed-out slot, so they can never
+        // collide with a slot that is already in the chain.
+        var allocated = Interlocked.Increment(ref _allocated);
+        if (allocated <= _items.Length)
+        {
+            slotIndex = allocated - 1;
+            return null;
+        }
+
+        slotIndex = -1;
+        return null;
     }
 
     /// <summary>
-    /// Attempts to push <paramref name="item"/> into <paramref name="slotIndex"/>. Returns <c>false</c>
-    /// (and does not touch the stack) when the slot is out of range, e.g. a fallback item created beyond
-    /// the fixed budget.
+    /// Pushes <paramref name="item"/> into <paramref name="slotIndex"/>.
+    /// <para>
+    /// Slots out of range (e.g. a transient item created beyond the fixed budget) are ignored and the
+    /// item is dropped to the GC. The item must be bound to exactly the slot it was acquired from via
+    /// <see cref="Pop"/>.
+    /// </para>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryPush(T item, int slotIndex)
+    public void Push(T item, int slotIndex)
     {
         if ((uint)slotIndex >= (uint)_items.Length)
-            return false;
+            return;
 
-        // The slot must be empty (its item was previously extracted via TryPop)
-        Debug.Assert(Volatile.Read(ref _items[slotIndex]) is null, "TryPush: slot already contains an item");
+        // The slot must be empty (its item was previously extracted via Pop)
+        Debug.Assert(Volatile.Read(ref _items[slotIndex]) is null, "Push: slot already contains an item");
 
         // A plain write is sufficient: the following CompareExchange is a full memory barrier
         // that publishes the write to any thread observing the new _head
@@ -123,7 +138,7 @@ public sealed class AbaSafeStack<T> where T : class
             var prevHead = Interlocked.CompareExchange(ref _head, newHead, head);
             if (prevHead == head)
             {
-                return true;
+                return;
             }
 
             head = prevHead;
@@ -140,6 +155,9 @@ public sealed class AbaSafeStack<T> where T : class
     /// </summary>
     public void Clear()
     {
-        while (TryPop(out _, out _)) { }
+        while ((uint)Volatile.Read(ref _head) != EmptyIndex)
+        {
+            Pop(out _);
+        }
     }
 }

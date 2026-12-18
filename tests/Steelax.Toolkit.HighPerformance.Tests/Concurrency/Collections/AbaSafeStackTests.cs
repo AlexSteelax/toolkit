@@ -15,13 +15,20 @@ public static partial class AbaSafeStackTests
     public sealed class Functional
     {
         [Fact]
-        public void PopFromEmpty_ReturnsFalseNullAndMinusOne()
+        public void PopOnEmpty_AllocatesFreshSlotsThenExhausts()
         {
             var stack = new AbaSafeStack<Item>(4);
 
-            Assert.False(stack.TryPop(out var item, out var slot));
-            Assert.Null(item);
-            Assert.Equal(-1, slot);
+            // Empty chain hands out fresh slots up to the budget
+            for (var i = 0; i < 4; i++)
+            {
+                Assert.Null(stack.Pop(out var slot));
+                Assert.Equal(i, slot);
+            }
+
+            // Budget exhausted
+            Assert.Null(stack.Pop(out var exhausted));
+            Assert.Equal(-1, exhausted);
         }
 
         [Fact]
@@ -30,9 +37,8 @@ public static partial class AbaSafeStackTests
             var stack = new AbaSafeStack<Item>(4);
             var item = new Item(42);
 
-            Assert.True(stack.TryPush(item, slotIndex: 2));
-            Assert.True(stack.TryPop(out var popped, out var slot));
-            Assert.Same(item, popped);
+            stack.Push(item, slotIndex: 2);
+            Assert.Same(item, stack.Pop(out var slot));
             Assert.Equal(2, slot);
         }
 
@@ -44,37 +50,36 @@ public static partial class AbaSafeStackTests
             var second = new Item(2);
             var third = new Item(3);
 
-            Assert.True(stack.TryPush(first, slotIndex: 0));
-            Assert.True(stack.TryPush(second, slotIndex: 1));
-            Assert.True(stack.TryPush(third, slotIndex: 2));
+            stack.Push(first, slotIndex: 0);
+            stack.Push(second, slotIndex: 1);
+            stack.Push(third, slotIndex: 2);
 
-            Assert.True(stack.TryPop(out var item, out var slot));
-            Assert.Same(third, item);
+            Assert.Same(third, stack.Pop(out var slot));
             Assert.Equal(2, slot);
 
-            Assert.True(stack.TryPop(out item, out slot));
-            Assert.Same(second, item);
+            Assert.Same(second, stack.Pop(out slot));
             Assert.Equal(1, slot);
 
-            Assert.True(stack.TryPop(out item, out slot));
-            Assert.Same(first, item);
+            Assert.Same(first, stack.Pop(out slot));
             Assert.Equal(0, slot);
 
-            Assert.False(stack.TryPop(out item, out slot));
-            Assert.Null(item);
-            Assert.Equal(-1, slot);
+            // Chain empty now — a fresh slot is handed out (the counter starts from zero
+            // because no slot was ever acquired via Pop)
+            Assert.Null(stack.Pop(out slot));
+            Assert.Equal(0, slot);
         }
 
         [Fact]
-        public void PushWithOutOfRangeSlot_ReturnsFalse()
+        public void PushWithOutOfRangeSlot_IsIgnored()
         {
             var stack = new AbaSafeStack<Item>(4);
 
-            Assert.False(stack.TryPush(new Item(1), slotIndex: -1));
-            Assert.False(stack.TryPush(new Item(2), slotIndex: 4));
-            Assert.False(stack.TryPop(out var item, out var slot));
-            Assert.Null(item);
-            Assert.Equal(-1, slot);
+            stack.Push(new Item(1), slotIndex: -1);
+            stack.Push(new Item(2), slotIndex: 4);
+
+            // The chain is untouched — a fresh slot is handed out instead
+            Assert.Null(stack.Pop(out var slot));
+            Assert.Equal(0, slot);
         }
 
         [Fact]
@@ -83,14 +88,12 @@ public static partial class AbaSafeStackTests
             var stack = new AbaSafeStack<Item>(4);
             var item = new Item(7);
 
-            Assert.True(stack.TryPush(item, slotIndex: 1));
-            Assert.True(stack.TryPop(out var popped, out var slot));
-            Assert.Same(item, popped);
+            stack.Push(item, slotIndex: 1);
+            Assert.Same(item, stack.Pop(out var slot));
             Assert.Equal(1, slot);
 
-            Assert.True(stack.TryPush(item, slotIndex: 1));
-            Assert.True(stack.TryPop(out popped, out slot));
-            Assert.Same(item, popped);
+            stack.Push(item, slotIndex: 1);
+            Assert.Same(item, stack.Pop(out slot));
             Assert.Equal(1, slot);
         }
 
@@ -99,13 +102,15 @@ public static partial class AbaSafeStackTests
         {
             var stack = new AbaSafeStack<Item>(4);
 
-            stack.TryPush(new Item(1), slotIndex: 0);
-            stack.TryPush(new Item(2), slotIndex: 1);
-            stack.TryPush(new Item(3), slotIndex: 2);
+            stack.Push(new Item(1), slotIndex: 0);
+            stack.Push(new Item(2), slotIndex: 1);
+            stack.Push(new Item(3), slotIndex: 2);
 
             stack.Clear();
 
-            Assert.False(stack.TryPop(out _, out _));
+            // Chain is empty after Clear (no fresh slot is allocated by Clear itself)
+            Assert.Null(stack.Pop(out var slot));
+            Assert.Equal(0, slot);
         }
 
         [Fact]
@@ -116,10 +121,10 @@ public static partial class AbaSafeStackTests
             for (var i = 0; i < items.Length; i++)
             {
                 items[i] = new Item(i);
-                Assert.True(stack.TryPush(items[i], slotIndex: i));
+                stack.Push(items[i], slotIndex: i);
             }
 
-            while (stack.TryPop(out var item, out var slot))
+            while (stack.Pop(out var slot) is { } item)
             {
                 Assert.Same(items[slot], item);
             }
