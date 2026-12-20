@@ -15,6 +15,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     private readonly TElement[] _buffer;
     private uint _head;
     private uint _tail;
+    private uint _count;
 
     /// <summary>
     ///     Creates a ring buffer over a newly allocated array of <paramref name="capacity" /> elements.
@@ -28,6 +29,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
         _buffer = new TElement[capacity];
         _head = 0;
         _tail = 0;
+        _count = 0;
     }
 
     /// <summary>
@@ -44,6 +46,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
         _buffer = buffer;
         _head = 0;
         _tail = 0;
+        _count = 0;
     }
 
     /// <summary>
@@ -61,14 +64,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     public readonly int Count
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get
-        {
-            var doubleCapacity = (uint)Capacity << 1;
-            var diff = _tail - _head;
-            // When _tail < _head the unsigned subtraction yields a large value (> doubleCapacity);
-            // adding doubleCapacity in an unchecked context restores the exact element count.
-            return (int)(_tail >= _head ? diff : unchecked(diff + doubleCapacity));
-        }
+        get => (int)_count;
     }
 
     /// <summary>
@@ -77,7 +73,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     public readonly bool IsEmpty
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _head == _tail;
+        get => _count == 0;
     }
 
     /// <summary>
@@ -88,12 +84,12 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryEnqueue(TElement item)
     {
-        var capacity = (uint)Capacity;
-        if ((uint)Count == capacity)
+        if (_count == (uint)Capacity)
             return false;
 
-        _buffer[(int)ToPhysical(_tail, capacity)] = item;
-        _tail = Advance(_tail, capacity);
+        _buffer[(int)ToPhysical(_tail, (uint)Capacity)] = item;
+        _tail = Advance(_tail, (uint)Capacity);
+        _count++;
         return true;
     }
 
@@ -104,12 +100,13 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnqueueOverwrite(TElement item)
     {
-        var capacity = (uint)Capacity;
-        if ((uint)Count == capacity)
-            _head = Advance(_head, capacity);
+        if (_count == (uint)Capacity)
+            _head = Advance(_head, (uint)Capacity);
+        else
+            _count++;
 
-        _buffer[(int)ToPhysical(_tail, capacity)] = item;
-        _tail = Advance(_tail, capacity);
+        _buffer[(int)ToPhysical(_tail, (uint)Capacity)] = item;
+        _tail = Advance(_tail, (uint)Capacity);
     }
 
     /// <summary>
@@ -120,7 +117,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryDequeue([MaybeNullWhen(false)] out TElement item)
     {
-        if (_head == _tail)
+        if (_count == 0)
         {
             item = default;
             return false;
@@ -135,6 +132,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
             _buffer[physicalHead] = default!;
 
         _head = Advance(_head, capacity);
+        _count--;
         return true;
     }
 
@@ -148,7 +146,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TElement Peek()
     {
-        if (_head == _tail)
+        if (_count == 0)
             return ref Unsafe.NullRef<TElement>();
 
         return ref _buffer[(int)ToPhysical(_head, (uint)Capacity)];
@@ -166,12 +164,12 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TElement PeekLast()
     {
-        if (_head == _tail)
+        if (_count == 0)
             return ref Unsafe.NullRef<TElement>();
 
         var capacity = (uint)Capacity;
         var physicalTail = ToPhysical(_tail, capacity);
-        var physicalLast = (physicalTail + capacity - 1) % capacity;
+        var physicalLast = ToPhysical(physicalTail + capacity - 1, capacity);
 
         return ref _buffer[(int)physicalLast];
     }
@@ -188,7 +186,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
         get
         {
             var capacity = (uint)Capacity;
-            if ((uint)index >= (uint)Count)
+            if ((uint)index >= _count)
                 throw new ArgumentOutOfRangeException(nameof(index));
 
             var physicalIndex = ToPhysical(_head, capacity) + (uint)index;
@@ -205,7 +203,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Clear()
     {
-        if (_head != _tail && RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
+        if (_count != 0 && RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
         {
             for (var i = 0; i < Capacity; i++)
                 _buffer[i] = default!;
@@ -213,6 +211,7 @@ public struct RingBuffer<TElement> : IRingBuffer<TElement>
 
         _head = 0;
         _tail = 0;
+        _count = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
