@@ -172,6 +172,44 @@ public sealed class BitTaskAny
         return true;
     }
 
+    /// <summary>
+    /// Frees every completed task slot in one batch and returns how many were freed.
+    /// </summary>
+    /// <returns>The number of freed (completed) task slots.</returns>
+    /// <remarks>
+    /// <para>
+    /// Must be called from the consumer thread. The completed tasks themselves are discarded, not returned —
+    /// use <see cref="TryTake"/> when the tasks need to be observed.
+    /// </para>
+    /// <para>
+    /// The ready mask is read non-atomically and cleared bit-by-bit with atomic ANDs, mirroring
+    /// <see cref="TryTake"/>. Completions that arrive during the drain leave their bits set, so the consumer
+    /// should re-check <see cref="HasReady"/> (drain until empty); no completion is lost.
+    /// </para>
+    /// </remarks>
+    [PublicAPI]
+    public int ClearAllReady()
+    {
+        var readyMask = Volatile.Read(ref _readyMask);
+        var count = BitOperations.PopCount(readyMask);
+
+        var mask = readyMask;
+        while (mask != 0)
+        {
+            var idx = BitOperations.TrailingZeroCount(mask);
+            var bit = 1u << idx;
+            mask &= ~bit;
+
+            _usedMask &= ~bit;
+            _tasks[idx] = null;
+        }
+
+        if (count != 0)
+            Interlocked.And(ref _readyMask, ~readyMask);
+
+        return count;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Action GetOrCreateSignal(int slot) => _signals[slot] ??= () => OnCompleted(slot);
 
