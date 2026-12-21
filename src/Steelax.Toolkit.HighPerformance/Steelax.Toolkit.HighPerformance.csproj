@@ -13,6 +13,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+      <PackageReference Include="Celerity.Collections" />
       <PackageReference Include="JetBrains.Annotations" />
     </ItemGroup>
 
