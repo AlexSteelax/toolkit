@@ -115,16 +115,14 @@ public static class AdvanceBitOperations
     /// <param name="mask">The mask to pop from; the popped bit is cleared in place.</param>
     /// <param name="index">The removed slot index (only meaningful when the method returns <see langword="true"/>).</param>
     /// <param name="offset">
-    /// The slot index (0..31) at which the scan begins; <c>0</c> behaves like the plain overload.
+    /// The slot index at which the scan begins; <c>0</c> behaves like the plain overload.
+    /// The value is treated modulo 32, so any <see cref="uint"/> is accepted.
     /// </param>
     /// <returns><see langword="true"/> when a slot was removed; otherwise, <see langword="false"/>.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is outside 0..31.</exception>
     [PublicAPI]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool TryPopBit(ref uint mask, out int index, int offset)
+    public static bool TryPopBit(ref uint mask, out int index, uint offset)
     {
-        ThrowIfInvalidSlot(offset);
-
         if (mask == 0)
         {
             index = 0;
@@ -133,8 +131,8 @@ public static class AdvanceBitOperations
 
         // Rotate so the scan begins at `offset`, find the lowest set slot, and map it back.
         // RotateRight compiles to a single rol/ror on supported ISAs.
-        var rotated = BitOperations.RotateRight(mask, offset);
-        index = (BitOperations.TrailingZeroCount(rotated) + offset) & 31;
+        var rotated = BitOperations.RotateRight(mask, (int)offset);
+        index = (BitOperations.TrailingZeroCount(rotated) + (int)offset) & 31;
         mask &= ~(1u << index);
 
         return true;
