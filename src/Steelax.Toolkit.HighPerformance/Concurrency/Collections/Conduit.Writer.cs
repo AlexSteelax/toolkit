@@ -62,6 +62,13 @@ public partial class Conduit<T>
             WakeUpReader();
         }
 
+        // Filling the buffer arms the writer's readiness so the reader wakes us when a slot is freed
+        // — a writer that filled the tail without a prior reject has not declared a miss. The cached
+        // count is never ahead of reality, so count == Capacity - 1 always fires when the buffer was
+        // filled (and may fire spuriously otherwise — harmless, the reader collapses it).
+        if (count == Capacity - 1)
+            Volatile.Write(ref WriterMiss, WriterMiss + 1);
+
         return true;
     }
     

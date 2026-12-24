@@ -67,14 +67,21 @@ public partial class Conduit<T>
         
         Volatile.Write(ref ReaderSeq, unchecked(ReaderSeq + 1));
 
-        // Consuming the tail of a closed stream latches completion immediately, so IsCompleted flips
-        // at the moment the last item is drained — no further read attempt is required. Safe because
-        // the writer thread never publishes after completion (SPSC): once _closed is observable, all
-        // writes are already visible and WriterSeq is final.
-        if (count == 1 && Volatile.Read(ref _closed) && Volatile.Read(ref WriterSeq) == ReaderSeq)
+        // Consuming the last buffered item arms the reader's readiness so the next write wakes a
+        // waiting reader — an event-driven reader that consumed the tail does not otherwise declare a
+        // miss. The cached count is never ahead of reality, so count == 1 always fires when the tail
+        // was consumed (and may fire spuriously otherwise — harmless, the writer collapses it). On a
+        // closed stream the terminal state is latched only after verifying true emptiness, so
+        // IsCompleted flips at the moment the last item is drained.
+        if (count == 1)
         {
-            Volatile.Write(ref _completed, true);
-            _readerSignal?.Complete();
+            Volatile.Write(ref ReaderMiss, ReaderMiss + 1);
+
+            if (Volatile.Read(ref _closed) && Volatile.Read(ref WriterSeq) == ReaderSeq)
+            {
+                Volatile.Write(ref _completed, true);
+                _readerSignal?.Complete();
+            }
         }
 
         // Wake the writer only if it may be waiting (it declared a miss or a wait since our last read).

@@ -93,7 +93,7 @@ await r;                                 // completes after drain / end-of-strea
 | `WaitToReadAsync()` | `ValueTask<bool>` | Awaits data availability; resolves `false` at end-of-stream. **Bare conduit** (no `AwaitableReader`): returns `!IsCompleted` immediately (a liveness probe, not a real wait). |
 | `NotifyReaderReady()` | `void` | Manually wakes the reader — fires `OnReadReady` and the awaitable signal (if present) — so it re-checks the queue. For external drivers/timers; no-op after completion. |
 
-`OnReadReady` (`event Action?`) fires on the writer side when a write (or the stream completion) arrives while the reader is waiting — i.e. it declared a miss (a `TryRead` that returned `false`) or is parked in `WaitToReadAsync` — so the reader can re-check. Waking is demand-driven: a reader that has not declared a wait receives no notification. Includes the terminal `Readable`, so a reader that also needs to observe end-of-stream subscribes here and reads until `TryRead` returns `false`.
+`OnReadReady` (`event Action?`) fires on the writer side when a write (or the stream completion) arrives while the reader is or may be waiting — it declared a miss (a `TryRead` that returned `false`), is parked in `WaitToReadAsync`, or just consumed the tail of the buffer — so the reader can re-check. Includes the terminal `Readable`, so a reader that also needs to observe end-of-stream subscribes here and reads until `TryRead` returns `false`.
 
 ### Writer side
 
@@ -102,7 +102,7 @@ await r;                                 // completes after drain / end-of-strea
 | `TryWrite(T item)` | `bool` | Non-blocking write; `false` when the buffer is full. Writing to a closed stream throws. |
 | `WaitToWriteAsync()` | `ValueTask<bool>` | Awaits freed capacity; resolves `false` at end-of-stream. **Bare conduit** (no `AwaitableWriter`): returns `!IsCompleted` immediately (liveness probe). |
 
-`OnWriteReady` (`event Action?`) fires on the reader side when a slot is freed while the writer is waiting — i.e. it declared a miss (a `TryWrite` that returned `false`) or is parked in `WaitToWriteAsync` — so the writer can retry a rejected write. It also fires at stream completion, delivering terminal readiness (like `OnReadReady` does for the reader).
+`OnWriteReady` (`event Action?`) fires on the reader side when a slot is freed while the writer is or may be waiting — it declared a miss (a `TryWrite` that returned `false`), is parked in `WaitToWriteAsync`, or just filled the buffer with its last write — so the writer can retry a rejected write. It also fires at stream completion, delivering terminal readiness (like `OnReadReady` does for the reader).
 
 ### Terminal
 

@@ -200,6 +200,40 @@ public static partial class ConduitTests
         }
 
         [Fact]
+        public void OnReadReady_FiresWhenTailConsumed_ThenWrite()
+        {
+            var readCount = 0;
+            var conduit = new Conduit<int>(1);
+            conduit.OnReadReady += () => readCount++;
+
+            // The reader consumes the tail without a prior miss, then waits for the next item.
+            Assert.True(conduit.TryWrite(1));
+            Assert.True(conduit.TryRead(out var first));
+            Assert.Equal(1, first);
+            Assert.Equal(0, readCount);
+
+            // The next write must wake the waiting reader — no throttle on capacity == 1.
+            Assert.True(conduit.TryWrite(2));
+            Assert.Equal(1, readCount);
+        }
+
+        [Fact]
+        public void OnWriteReady_FiresWhenBufferFilled_ThenRead()
+        {
+            var writeCount = 0;
+            var conduit = new Conduit<int>(1);
+            conduit.OnWriteReady += () => writeCount++;
+
+            // The writer fills the buffer without a prior reject, then waits for a free slot.
+            Assert.True(conduit.TryWrite(1));
+            Assert.Equal(0, writeCount);
+
+            // The next read must wake the waiting writer — no throttle on capacity == 1.
+            Assert.True(conduit.TryRead(out _));
+            Assert.Equal(1, writeCount);
+        }
+
+        [Fact]
         public void NotifyReaderReady_RaisesOnReadReady()
         {
             var readReady = false;
