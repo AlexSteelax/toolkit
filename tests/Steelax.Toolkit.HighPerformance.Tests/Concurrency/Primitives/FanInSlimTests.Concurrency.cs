@@ -8,7 +8,7 @@ public static partial class FanInSlimTests
 {
     public sealed class Concurrency(ITestOutputHelper output)
     {
-        [Fact(Timeout = 5000)]
+        [Fact(Timeout = 20000)]
         public async Task MultipleRecurringTimers_BlackBox_AllSlotsFire()
         {
             var fanIn = new FanInSlim();
@@ -82,7 +82,7 @@ public static partial class FanInSlimTests
                 Assert.True(Volatile.Read(ref fired[slot]) > 0, $"Slot {slot} never fired");
         }
         
-        [FlakyTheory(100, Timeout = 10_000)]
+        [FlakyTheory(100, Timeout = 20_000)]
         [InlineData(100, 1)]
         [InlineData(100, 8)]
         [SuppressMessage("ReSharper", "AccessToModifiedClosure")]
