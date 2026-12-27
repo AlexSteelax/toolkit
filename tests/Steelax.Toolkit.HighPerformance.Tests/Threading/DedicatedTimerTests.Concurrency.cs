@@ -7,6 +7,7 @@ namespace Steelax.Toolkit.HighPerformance.Tests.Threading;
 
 public static partial class DedicatedTimerTests
 {
+    [Collection(TestCollections.Sequential)]
     public sealed class Concurrency
     {
         [Fact]

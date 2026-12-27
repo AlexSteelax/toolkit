@@ -18,6 +18,7 @@ public static partial class CompleteSignalTests
     ///     by a stale state and then cleared before the consumer re-registers manifests either as a
     ///     shortfall (<c>consumed &lt; total</c>) or as the consumer parking forever (timeout).
     /// </summary>
+    [Collection(TestCollections.Sequential)]
     public sealed class Concurrency(ITestOutputHelper output)
     {
         private const int Producers = 16;
