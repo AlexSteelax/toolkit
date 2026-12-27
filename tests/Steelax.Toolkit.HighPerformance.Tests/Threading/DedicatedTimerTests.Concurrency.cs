@@ -138,10 +138,10 @@ public static partial class DedicatedTimerTests
                 _ =>
                 {
                     Interlocked.Increment(ref fired);
-                    timer!.Dispose();
+                    timer?.Dispose();
                 },
                 null,
-                TimeSpan.FromMilliseconds(20),
+                TimeSpan.FromMilliseconds(50),
                 Timeout.InfiniteTimeSpan);
 
             Assert.True(SpinWait.SpinUntil(
@@ -160,12 +160,13 @@ public static partial class DedicatedTimerTests
             timer = DedicatedTimerProvider.Shared.CreateTimer(
                 _ =>
                 {
+                    // The first tick may race with assignment of the timer variable, so null is safe to skip.
                     if (Interlocked.Increment(ref fired) == 1)
-                        timer!.Change(TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(20));
+                        timer?.Change(TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(20));
                 },
                 null,
-                TimeSpan.FromMilliseconds(5),
-                TimeSpan.FromMilliseconds(20));
+                TimeSpan.FromMilliseconds(50),
+                TimeSpan.FromMilliseconds(50));
 
             Assert.True(SpinWait.SpinUntil(
                 () => Volatile.Read(ref fired) >= 3,

@@ -75,7 +75,7 @@ internal sealed class DedicatedTimer : ITimer
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>Invokes the user callback from the scheduler loop thread.</summary>
+    /// <summary>Invokes the user callback from the scheduler loop thread. Exceptions propagate — fail-fast.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Invoke()
     {
