@@ -6,6 +6,7 @@ namespace Steelax.Toolkit.HighPerformance.Tests.Concurrency.Collections;
 public static partial class ConduitTests
 {
     /// <summary>Load tests exercising the core and readiness signals under contention.</summary>
+    [Collection(TestCollections.Sequential)]
     public sealed class Concurrency(ITestOutputHelper output)
     {
         [Fact]

@@ -5,6 +5,7 @@ namespace Steelax.Toolkit.HighPerformance.Tests.Threading;
 public static partial class DedicatedTimerTests
 {
     /// <summary>Интеграционные тесты на реальном выделенном потоке через <see cref="DedicatedTimerProvider.Shared"/>.</summary>
+    [Collection(TestCollections.Sequential)]
     public sealed class Shared
     {
         [Fact]

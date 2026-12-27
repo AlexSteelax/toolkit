@@ -4,6 +4,7 @@ namespace Steelax.Toolkit.HighPerformance.Tests.Concurrency.Collections;
 
 public static partial class AbaSafeStackTests
 {
+    [Collection(TestCollections.Sequential)]
     public sealed class Concurrency
     {
         [FlakyFact(10, Timeout = 10_000)]
